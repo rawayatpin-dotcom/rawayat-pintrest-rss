@@ -1,12 +1,9 @@
 
 name: Update Shopify RSS Feed and Catalog
 
+# Owner override 2026-12-12: autonomous Pinterest management cancelled.
+# No scheduled or push-triggered feed updates. Manual owner dispatch only.
 on:
-  push:
-    branches: [main]
-    paths: [".github/workflows/main.yml"]
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
