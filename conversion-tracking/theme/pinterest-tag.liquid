@@ -1,0 +1,91 @@
+<!-- Pinterest Tag (Rawayat v2): consent-gated; PageVisit shares event_id with the Conversions API -->
+<script>
+(function () {
+  var TAG_ID = '2614284280971';
+  var isTest = /(?:^|[?&])rawayat_test=1(?:&|$)/.test(location.search) ||
+               document.cookie.indexOf('rawayat_capi_test=1') !== -1;
+  if (/(?:^|[?&])rawayat_test=1(?:&|$)/.test(location.search)) {
+    document.cookie = 'rawayat_capi_test=1; path=/; SameSite=Lax; Secure'; // session cookie for this tab's journey
+  }
+
+  function newId() {
+    try { if (window.crypto && crypto.randomUUID) return 'rw-pv-' + crypto.randomUUID(); } catch (e) {}
+    return 'rw-pv-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+  }
+
+  var eventId = newId();
+  var page = {
+    event_id: eventId,
+    test: isTest
+    {%- if template.name == 'product' and product -%},
+    product_id: {{ product.id | json }},
+    variant_id: {{ product.selected_or_first_available_variant.id | json }},
+    product_title: {{ product.title | json }},
+    product_type: {{ product.type | json }},
+    product_brand: {{ product.vendor | json }},
+    product_price: {{ product.selected_or_first_available_variant.price | divided_by: 100.0 | json }},
+    currency: {{ cart.currency.iso_code | json }}
+    {%- endif -%}
+  };
+
+  // Hand the same event_id to the Shopify Custom Pixel, which forwards it to the Conversions API.
+  var published = false;
+  function publish() {
+    if (published) return true;
+    if (window.Shopify && Shopify.analytics && typeof Shopify.analytics.publish === 'function') {
+      Shopify.analytics.publish('rawayat:page_visit', page);
+      published = true;
+    }
+    return published;
+  }
+  if (!publish()) {
+    var tries = 0;
+    var timer = setInterval(function () { if (publish() || ++tries > 50) clearInterval(timer); }, 100);
+  }
+
+  var tagStarted = false;
+  function startTag() {
+    if (tagStarted || isTest) return;   // test journeys never send real Tag events
+    tagStarted = true;
+    !function(e){if(!window.pintrk){window.pintrk=function(){window.pintrk.queue.push(
+    Array.prototype.slice.call(arguments))};var
+    n=window.pintrk;n.queue=[],n.version="3.0";var
+    t=document.createElement("script");t.async=!0;t.src=e;var
+    r=document.getElementsByTagName("script")[0];r.parentNode.insertBefore(t,r)}}(
+    "https://s.pinimg.com/ct/core.js");
+    {%- if customer and customer.email != blank %}
+    pintrk('load', TAG_ID, { em: {{ customer.email | downcase | strip | json }} });
+    {%- else %}
+    pintrk('load', TAG_ID);
+    {%- endif %}
+    pintrk('page');
+    var data = { event_id: eventId };
+    if (page.product_id) {
+      data.product_id = String(page.product_id);
+      data.line_items = [{ product_id: String(page.product_id), product_name: page.product_title,
+                           product_price: page.product_price, product_brand: page.product_brand }];
+      data.currency = page.currency;
+    }
+    pintrk('track', 'pagevisit', data);
+  }
+
+  function marketingAllowed() {
+    try { return Shopify.customerPrivacy.marketingAllowed(); } catch (e) { return false; }
+  }
+
+  // Shopify Customer Privacy API: in regions without a consent requirement this returns true immediately.
+  document.addEventListener('visitorConsentCollected', function (ev) {
+    if (ev && ev.detail && ev.detail.marketingAllowed) startTag();
+  });
+  function initConsent() {
+    if (window.Shopify && typeof Shopify.loadFeatures === 'function') {
+      Shopify.loadFeatures([{ name: 'consent-tracking-api', version: '0.1' }], function (err) {
+        if (!err && marketingAllowed()) startTag();
+      });
+    }
+  }
+  if (window.Shopify && Shopify.loadFeatures) initConsent();
+  else document.addEventListener('DOMContentLoaded', initConsent);
+})();
+</script>
+<!-- End Pinterest Tag -->

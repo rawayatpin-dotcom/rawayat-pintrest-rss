@@ -1,0 +1,26 @@
+# Example config for local development / CLI deploys. Real secrets are set with `wrangler secret put` and never committed.
+name = "rawayat-pinterest-conversions"
+main = "src/worker.js"
+compatibility_date = "2026-09-21"
+
+[vars]
+PINTEREST_AD_ACCOUNT_ID = "549770811101"
+ALLOWED_ORIGINS = "null,https://rawayatluxe.com,https://www.rawayatluxe.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rawayat-conversions"
+database_id = "a90167db-2392-4b45-b7f5-e63743f796a8"
+
+[[kv_namespaces]]
+binding = "RAWAYAT_CONTEXT"          # legacy v1 context, read-only fallback; remove after 2027-01-20
+id = "4bc213b59e86459c9f16ceec79c92d50"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[observability]
+enabled = true
+
+# Secrets (wrangler secret put <NAME>):
+#   PINTEREST_ACCESS_TOKEN, SHOPIFY_WEBHOOK_SECRET, CONTEXT_PATH, WEBHOOK_PATH, TEST_HMAC_SECRET (optional, testing only)

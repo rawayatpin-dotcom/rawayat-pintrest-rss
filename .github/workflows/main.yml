@@ -5,6 +5,11 @@ name: Update Shopify RSS Feed and Catalog
 # No scheduled or push-triggered feed updates. Manual owner dispatch only.
 on:
   workflow_dispatch:
+    inputs:
+      publish_rss:
+        description: "Also update rss.xml (can trigger Pinterest RSS auto-publishing). Leave unchecked to refresh catalog.xml only."
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -483,7 +488,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add rss.xml catalog.xml
+          if [ "${{ inputs.publish_rss }}" != "true" ]; then
+            git checkout -- rss.xml
+            echo "rss.xml left unchanged (publish_rss=false)."
+            git add catalog.xml
+          else
+            git add rss.xml catalog.xml
+          fi
           if git diff --cached --quiet; then
             echo "Feed files are already up to date."
           else
