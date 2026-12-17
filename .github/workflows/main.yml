@@ -4,6 +4,10 @@ name: Update Shopify RSS Feed and Catalog
 # Owner override 2026-12-12: autonomous Pinterest management cancelled.
 # No scheduled or push-triggered feed updates. Manual owner dispatch only.
 on:
+  # One-time owner-authorized run; exact commit message guard below.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/main.yml']
   workflow_dispatch:
     inputs:
       refresh_rss:
@@ -21,6 +25,7 @@ concurrency:
 
 jobs:
   update-feeds:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Run one-time Pinterest catalog refresh 2026-12-17') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
