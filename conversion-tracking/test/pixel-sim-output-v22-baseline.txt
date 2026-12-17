@@ -1,0 +1,9 @@
+PASS P1 permitted: events sent with explicit marketing:true
+FAIL P2 consent signal missing: nothing sent  [{"type":"page_viewed","client_id":"cid-1","event_time":1797513998,"event_source_url":"https://rawayatluxe.com/products/x?epik=EPIK1","referrer":"https://pinterest.com/","click_id":"EPIK1","consent":{"marketing":true,"analytics":true},"test":false},{"type":"product_added_to_cart","client_id":"cid-1"
+PASS P3 denied at load: nothing identifying sent
+FAIL P4 withdrawal: one consent_update with only client_id/time/consent  undefined
+PASS P5 after withdrawal: no add_to_cart sent
+FAIL P6 after withdrawal: checkout_completed carries only ids + denial (no URL, click ID, customer data)  undefined
+FAIL P7 data-sale opt-out treated as withdrawal (expected to fail before v24)  ["page_viewed","product_added_to_cart"]
+FAIL P8 data-sale opted out at load: nothing sent (expected to fail before v24)  [{"type":"page_viewed","client_id":"cid-1","event_time":1797513998,"event_source_url":"https://rawayatluxe.com/products/x?epik=EPIK1","referrer":"https://pinterest.com/","click_id":"EPIK1","consent":{"marketing":true,"analytics":true},"test":false}]
+3/8 passed — rawayat-pinterest-pixel-v22.js

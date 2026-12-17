@@ -1,0 +1,26 @@
+# Isolated local test configuration (synthetic data only; never deployed)
+name = "rawayat-pinterest-conversions-test"
+main = "src/worker.js"
+compatibility_date = "2026-09-21"
+
+[vars]
+PINTEREST_AD_ACCOUNT_ID = "549770811101"
+ALLOWED_ORIGINS = "null,https://rawayatluxe.com,https://www.rawayatluxe.com"
+PINTEREST_API_BASE = "http://127.0.0.1:8790"
+CONTEXT_PATH = "/ctx-local"
+WEBHOOK_PATH = "/wh-local"
+PINTEREST_ACCESS_TOKEN = "local-dummy-token"
+SHOPIFY_WEBHOOK_SECRET = "local-shopify-secret"
+TEST_HMAC_SECRET = "local-test-secret"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rawayat-conversions-test"
+database_id = "00000000-0000-0000-0000-000000000001"
+
+[[kv_namespaces]]
+binding = "RAWAYAT_CONTEXT"
+id = "00000000000000000000000000000002"
+
+[triggers]
+crons = ["*/10 * * * *"]

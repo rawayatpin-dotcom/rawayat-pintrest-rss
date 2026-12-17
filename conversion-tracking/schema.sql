@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS contexts (
   ip                 TEXT,
   ua                 TEXT,
   source_url         TEXT,
-  marketing_consent  INTEGER,                  -- 1 granted, 0 denied, NULL unknown (no banner in region / legacy pixel)
+  marketing_consent  INTEGER,                  -- 1 permitted, 0 denied/withdrawn, NULL unknown
+  consent_at         INTEGER,                  -- time of the stored decision; only a newer decision may replace it (v2.0.2)
   updated_at         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_contexts_updated ON contexts(updated_at);
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS conversions (
   last_error      TEXT,
   click_id        INTEGER NOT NULL DEFAULT 0,  -- 1 if the sent event carried a click_id (no value stored)
   is_test         INTEGER NOT NULL DEFAULT 0,
+  client_id       TEXT,                        -- browser retries: consent is re-checked for this client before resend (v2.0.2)
+  deferrals       INTEGER NOT NULL DEFAULT 0,  -- purchases waiting for consent evidence (v2.0.2)
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
 );

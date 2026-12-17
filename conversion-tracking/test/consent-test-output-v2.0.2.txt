@@ -1,0 +1,39 @@
+PASS 01  Marketing permitted — page visit sent (shared event_id, catalog id)
+PASS 02  Marketing denied — page visit: 0 Pinterest requests; only client_id+decision stored (no IP/UA/URL/click)
+PASS 03  Consent unknown — page visit: 0 requests, nothing stored
+PASS 04  Marketing permitted — AddToCart sent (value 32998.00 PKR, qty 2, product id)
+PASS 05  Marketing denied — AddToCart: 0 requests
+PASS 06  Marketing permitted — paid purchase sent once with click_id, PKR value, catalog ids; status sent
+PASS 07  Marketing denied — paid purchase: 0 requests, skipped (consent_denied), never retried
+PASS 08  Paid purchase without browser context: deferred (bounded), then skipped; 0 requests at every stage
+PASS 09  Paid purchase with expired consent evidence (31 days): treated as unknown, deferred, 0 requests
+PASS 10  Paid purchase with delayed browser context: deferred first, sent once after consented context arrives
+PASS 11  Paid purchase after withdrawal: skipped, 0 requests; identifying data erased; older delayed grant ignored
+PASS 12  Duplicate Shopify webhook: same delivery id and redelivery both ignored; exactly 1 accepted purchase
+PASS 13  Simultaneous duplicate webhooks (5 concurrent): one claim, exactly 1 Pinterest request
+PASS 14  Scheduled retries without consent: purchase skipped after bounded deferral; browser retry skipped; 0 requests
+PASS 15  Scheduled retries after withdrawal: purchase and browser retries skipped; 0 requests after withdrawal
+PASS 16  Pinterest HTTP 429: retry scheduled, then sent once on retry (2 requests total, 1 accepted)
+PASS 17  Pinterest HTTP 500: retry scheduled, then sent on retry
+PASS 18  Pinterest API timeout (10 s): marked retryable 'timeout', then sent on retry
+PASS 19  Missing Pinterest click ID: purchase still sent (permitted), without click_id, with hashed email/phone
+PASS 20  Genuine Pinterest-referred session: epik preserved exactly on later page visit and purchase; referred flag set
+PASS 21  Cookies unavailable (no client_id): consented page visit still sent; unlinkable purchase deferred, not sent
+PASS 22  Ad blocker (no browser events at all): purchase never sent; skipped after bounded deferral
+PASS 23  Cash-on-delivery paid 6 days later: consent evidence still valid → sent once, event_time inside 7-day window
+PASS 24  Delayed payment confirmation: sent once; out-of-window event_time clamped to now
+PASS 25  Guest checkout (no customer record): sent; external_id from browser only, hashed email
+PASS 26  Returning customer: each order sent exactly once with stable customer external_id
+PASS 27  Conflicting consent records for one order (permitted + denied): denial wins, 0 requests
+PASS 28  Legacy KV context without consent evidence: never authorizes — deferred, then skipped; 0 requests
+PASS 29  Pre-deployment deferred + interrupted pending purchases: re-evaluated under new rules (no context → deferred), 0 requests; migrated v2.0.1 context got consent_at
+PASS 30  Invalid Shopify webhook signature (tampered body / wrong secret): 401, nothing stored, 0 requests
+PASS R1  Foreign origin rejected 403
+PASS R2  Unsupported event type rejected 400
+PASS R3  Permitted view_category / search / initiate_checkout still sent (no regression)
+PASS R4  Test Events still isolated: test browser event → ?test=true; test order follows the same consent rules (no context → not sent)
+PASS R5  Signed synthetic test webhook with consented context → ?test=true only, test- event id
+PASS R6  Draft/admin order skipped as non-web
+PASS R7  HTTP 200 with num_events_processed 0 is not success (failed, not retried)
+PASS R8  Worker logs contain no email, phone or IP addresses
+38/38 passed

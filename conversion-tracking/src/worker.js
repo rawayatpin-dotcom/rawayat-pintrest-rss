@@ -7,6 +7,16 @@
  *           ──▶ context lookup (order → checkout → client) ──▶ Pinterest CAPI "checkout"
  * Cron:     retries + deferred (out-of-order) purchases + retention purge
  *
+ * Consent (v2.0.2). Nothing reaches Pinterest without affirmative, current evidence that marketing is permitted:
+ *   permitted  — stored marketing_consent = 1, decided within CONSENT_MAX_AGE_S          → events may be sent
+ *   denied     — marketing_consent = 0 (explicit denial or later withdrawal)              → never sent, never retried
+ *   unknown    — no context, legacy KV context, missing/expired decision                → browser events dropped;
+ *                purchases deferred for a bounded period, then skipped (never "sent anyway")
+ * Decisions are ordered by their event time: an older event can never overwrite a newer decision.
+ * Consent is re-evaluated immediately before every outbound request, including cron retries.
+ * The evidence comes only from Shopify's own privacy signals (Web Pixels init.customerPrivacy +
+ * visitorConsentCollected), which already apply Shopify's regional rules; nothing here is region-specific.
+ *
  * No secrets, credentials or private paths live in this file. Configuration:
  *   secrets: PINTEREST_ACCESS_TOKEN, SHOPIFY_WEBHOOK_SECRET, TEST_HMAC_SECRET,
  *            CONTEXT_PATH, WEBHOOK_PATH
@@ -14,7 +24,7 @@
  *   bindings: DB (D1), RAWAYAT_CONTEXT (legacy KV, read-only fallback during transition)
  */
 
-const VERSION = "2.0.1";
+const VERSION = "2.0.2";
 
 const MAX_BODY_BYTES = 16384;
 const CLICK_ID_MAX_AGE_S = 30 * 86400;        // never attach a click older than Pinterest's longest click window
@@ -25,7 +35,12 @@ const RETENTION_DELIVERY_S = 14 * 86400;
 const MAX_ATTEMPTS = 6;
 const BACKOFF_S = [60, 300, 900, 3600, 21600];  // between attempts
 const CONTEXT_WAIT_MS = [1500, 3000, 6000];     // inline wait for out-of-order checkout_completed
-const DEFER_S = 300;                            // then defer once to cron before sending without context
+// Purchases without consent evidence wait (≈22 h in total) for a late browser context, then are skipped.
+const DEFER_SCHEDULE_S = [300, 900, 3600, 3 * 3600, 6 * 3600, 12 * 3600];
+const MAX_DEFERRALS = DEFER_SCHEDULE_S.length;
+const CONSENT_MAX_AGE_S = 30 * 86400;           // a stored "permitted" decision older than this is treated as unknown
+const FETCH_TIMEOUT_MS = 10000;                 // Pinterest request timeout (retryable)
+const STALE_CLAIM_S = 300;                      // a claimed row untouched this long was interrupted; cron may reclaim it
 const MAX_EVENT_AGE_S = 7 * 86400 - 3600;       // keep event_time inside the 7-day ingestion window
 
 const NON_WEB_SOURCES = ["shopify_draft_order", "pos", "iphone", "android"];
@@ -38,7 +53,8 @@ const BROWSER_EVENTS = {
   product_added_to_cart: "add_to_cart",
   checkout_started: "initiate_checkout",
   page_viewed: null,                        // context only
-  checkout_completed: null                  // context only; purchase comes from orders/paid
+  checkout_completed: null,                 // context only; purchase comes from orders/paid
+  consent_update: null                      // pixel v23: consent changed on the page (records withdrawal / grant)
 };
 
 /* ---------------------------------------------------------------- utils */
@@ -182,22 +198,70 @@ async function hashedUserData(p) {
 
 /* ------------------------------------------------------------------ D1 */
 
-async function upsertContext(env, c) {
+/* Marketing permitted at consentAt. Applied only if it is newer than the stored decision (on a tie a stored
+   denial wins), so a delayed older event can never undo a later withdrawal. Identifying fields are refreshed only
+   when the grant is applied. Returns the effective stored decision for this client. */
+async function recordGrant(env, c) {
+  const t = now();
+  const fresh = `(excluded.consent_at > COALESCE(contexts.consent_at, 0)
+                  OR (excluded.consent_at = COALESCE(contexts.consent_at, 0) AND contexts.marketing_consent IS NOT 0))`;
   await env.DB.prepare(
-    `INSERT INTO contexts (client_id, click_id, click_id_at, pinterest_referred, ip, ua, source_url, marketing_consent, updated_at)
-     VALUES (?1, NULLIF(?2,''), CASE WHEN ?2 <> '' THEN ?8 END, ?3, NULLIF(?4,''), NULLIF(?5,''), NULLIF(?6,''), ?7, ?8)
+    `INSERT INTO contexts (client_id, click_id, click_id_at, pinterest_referred, ip, ua, source_url, marketing_consent, consent_at, updated_at)
+     VALUES (?1, NULLIF(?2,''), CASE WHEN ?2 <> '' THEN ?8 END, ?3, NULLIF(?4,''), NULLIF(?5,''), NULLIF(?6,''), 1, ?7, ?8)
      ON CONFLICT(client_id) DO UPDATE SET
-       click_id = COALESCE(excluded.click_id, contexts.click_id),
-       click_id_at = CASE WHEN excluded.click_id IS NOT NULL AND excluded.click_id IS NOT contexts.click_id
+       click_id = CASE WHEN ${fresh} THEN COALESCE(excluded.click_id, contexts.click_id) ELSE contexts.click_id END,
+       click_id_at = CASE WHEN ${fresh} AND excluded.click_id IS NOT NULL AND excluded.click_id IS NOT contexts.click_id
                           THEN excluded.click_id_at ELSE contexts.click_id_at END,
-       pinterest_referred = MAX(contexts.pinterest_referred, excluded.pinterest_referred),
-       ip = COALESCE(excluded.ip, contexts.ip),
-       ua = COALESCE(excluded.ua, contexts.ua),
-       source_url = COALESCE(excluded.source_url, contexts.source_url),
-       marketing_consent = COALESCE(excluded.marketing_consent, contexts.marketing_consent),
+       pinterest_referred = CASE WHEN ${fresh} THEN MAX(contexts.pinterest_referred, excluded.pinterest_referred) ELSE contexts.pinterest_referred END,
+       ip = CASE WHEN ${fresh} THEN COALESCE(excluded.ip, contexts.ip) ELSE contexts.ip END,
+       ua = CASE WHEN ${fresh} THEN COALESCE(excluded.ua, contexts.ua) ELSE contexts.ua END,
+       source_url = CASE WHEN ${fresh} THEN COALESCE(excluded.source_url, contexts.source_url) ELSE contexts.source_url END,
+       marketing_consent = CASE WHEN ${fresh} THEN 1 ELSE contexts.marketing_consent END,
+       consent_at = MAX(COALESCE(contexts.consent_at, 0), excluded.consent_at),
        updated_at = excluded.updated_at`
-  ).bind(c.clientId, c.clickId || "", c.referred ? 1 : 0, c.ip || "", c.ua || "", c.sourceUrl || "",
-         c.consent === undefined ? null : c.consent, now()).run();
+  ).bind(c.clientId, c.clickId || "", c.referred ? 1 : 0, c.ip || "", c.ua || "", c.sourceUrl || "", c.consentAt, t).run();
+  return env.DB.prepare(`SELECT marketing_consent, consent_at FROM contexts WHERE client_id = ?1`).bind(c.clientId).first();
+}
+
+/* Marketing denied / withdrawn at consentAt. Stores only what is needed to enforce the decision (the pseudonymous
+   pixel client_id and the decision time) and erases any identifying data held for that browser. */
+async function recordDenial(env, clientId, consentAt) {
+  const fresh = `excluded.consent_at >= COALESCE(contexts.consent_at, 0)`;
+  await env.DB.prepare(
+    `INSERT INTO contexts (client_id, pinterest_referred, marketing_consent, consent_at, updated_at)
+     VALUES (?1, 0, 0, ?2, ?3)
+     ON CONFLICT(client_id) DO UPDATE SET
+       marketing_consent = CASE WHEN ${fresh} THEN 0 ELSE contexts.marketing_consent END,
+       click_id = CASE WHEN ${fresh} THEN NULL ELSE contexts.click_id END,
+       click_id_at = CASE WHEN ${fresh} THEN NULL ELSE contexts.click_id_at END,
+       pinterest_referred = CASE WHEN ${fresh} THEN 0 ELSE contexts.pinterest_referred END,
+       ip = CASE WHEN ${fresh} THEN NULL ELSE contexts.ip END,
+       ua = CASE WHEN ${fresh} THEN NULL ELSE contexts.ua END,
+       source_url = CASE WHEN ${fresh} THEN NULL ELSE contexts.source_url END,
+       consent_at = MAX(COALESCE(contexts.consent_at, 0), excluded.consent_at),
+       updated_at = excluded.updated_at`
+  ).bind(clientId, consentAt, now()).run();
+  return env.DB.prepare(`SELECT marketing_consent, consent_at FROM contexts WHERE client_id = ?1`).bind(clientId).first();
+}
+
+/* permitted | denied | unknown for one stored context row. */
+function consentOf(row) {
+  if (!row || row.legacy) return "unknown";                    // legacy KV contexts carry no consent evidence
+  if (row.marketing_consent === 0) return "denied";
+  if (row.marketing_consent === 1 && row.consent_at && now() - row.consent_at <= CONSENT_MAX_AGE_S) return "permitted";
+  return "unknown";                                            // missing or expired decision is never permission
+}
+
+/* Browser-side consent signal from the pixel payload: 1 permitted, 0 denied, null unknown/absent. */
+function payloadConsent(b) {
+  return b && b.consent && typeof b.consent.marketing === "boolean" ? (b.consent.marketing ? 1 : 0) : null;
+}
+
+/* Decision time from the event's own timestamp (so out-of-order delivery keeps the true order), clamped. */
+function decisionTime(b) {
+  const t = Number(b && b.event_time);
+  if (Number.isFinite(t) && t > now() - MAX_EVENT_AGE_S && t <= now() + 300) return Math.min(Math.floor(t), now());
+  return now();
 }
 
 async function link(env, key, clientId) {
@@ -207,31 +271,39 @@ async function link(env, key, clientId) {
   ).bind(key, clientId, now()).run();
 }
 
-async function findContext(env, orderId, checkoutToken) {
+/* Every browser context linked to this order (by order id and by checkout token). */
+async function findContexts(env, orderId, checkoutToken) {
   const keys = [];
   if (orderId) keys.push("order:" + orderId);
   if (checkoutToken) keys.push("checkout:" + checkoutToken);
+  const rows = [];
+  const seen = new Set();
   for (const k of keys) {
     const row = await env.DB.prepare(
       `SELECT c.*, ?1 AS matched_by FROM links l JOIN contexts c ON c.client_id = l.client_id WHERE l.link_key = ?1`
     ).bind(k).first();
-    if (row) return row;
+    if (row && !seen.has(row.client_id)) { seen.add(row.client_id); rows.push(row); }
   }
-  // Transitional fallback: contexts written by v1 into KV (read-only; expires naturally).
-  if (env.RAWAYAT_CONTEXT) {
+  if (!rows.length && env.RAWAYAT_CONTEXT) {
+    // Legacy v1 KV contexts have no consent evidence: reported as unknown, never used to authorize a send.
     for (const k of keys) {
-      try {
-        const v = await env.RAWAYAT_CONTEXT.get(k);
-        if (v) {
-          const o = JSON.parse(v);
-          return { client_id: o.client_id || null, click_id: o.click_id || null, click_id_at: null,
-                   ip: o.client_ip_address || null, ua: o.client_user_agent || null,
-                   source_url: o.event_source_url || null, marketing_consent: null, matched_by: "kv:" + k.split(":")[0] };
-        }
-      } catch (e) { /* ignore */ }
+      try { if (await env.RAWAYAT_CONTEXT.get(k)) { rows.push({ legacy: true, matched_by: "kv:" + k.split(":")[0] }); break; } }
+      catch (e) { /* ignore */ }
     }
   }
-  return null;
+  return rows;
+}
+
+/* Order-level decision. Any denial wins; permission needs at least one permitted context and no denial. */
+async function purchaseConsent(env, order) {
+  const rows = await findContexts(env, numericId(order.id), str(order.checkout_token));
+  const states = rows.map(consentOf);
+  if (states.includes("denied")) return { state: "denied", context: null, rows };
+  const i = states.indexOf("permitted");
+  if (i >= 0) return { state: "permitted", context: rows[i], rows };
+  const reason = !rows.length ? "no_context" : rows.some(r => r.legacy) ? "legacy_kv_no_consent"
+    : rows.some(r => r.marketing_consent === 1) ? "consent_expired" : "consent_unknown";
+  return { state: "unknown", context: null, rows, reason };
 }
 
 /* ------------------------------------------------------------- Pinterest */
@@ -246,15 +318,21 @@ function pinterestUrl(env, test) {
 async function sendPinterest(env, event, test) {
   if (!env.PINTEREST_ACCESS_TOKEN) return { ok: false, retryable: false, status: 0, error: "token_missing" };
   let res, text;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
   try {
     res = await fetch(pinterestUrl(env, test), {
       method: "POST",
       headers: { "Authorization": "Bearer " + env.PINTEREST_ACCESS_TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({ data: [event] })
+      body: JSON.stringify({ data: [event] }),
+      signal: ac.signal
     });
     text = await res.text();
   } catch (e) {
-    return { ok: false, retryable: true, status: 0, error: "network:" + String(e).slice(0, 200) };
+    const timedOut = ac.signal.aborted;
+    return { ok: false, retryable: true, status: 0, error: timedOut ? "timeout" : "network:" + String(e).slice(0, 200) };
+  } finally {
+    clearTimeout(timer);
   }
   let body = null;
   try { body = JSON.parse(text); } catch (e) { /* non-JSON */ }
@@ -304,29 +382,51 @@ async function handleBrowser(request, env, ctx) {
   if (!(type in BROWSER_EVENTS)) return json({ ok: false, error: "unsupported_type" }, 400, cors.headers);
 
   const test = b.test === true;
-  const consent = b.consent && typeof b.consent.marketing === "boolean" ? (b.consent.marketing ? 1 : 0) : undefined;
-  if (consent === 0) {
-    // Respect an explicit marketing denial: store nothing identifying, send nothing.
-    log("Browser event skipped: consent denied", { type });
-    return json({ ok: true, skipped: "consent" }, 200, cors.headers);
+  const consent = payloadConsent(b);
+  const consentAt = decisionTime(b);
+  const clientId = str(b.client_id, 128);
+  const checkoutToken = str(b.checkout_token, 128);
+  const orderId = b.order_id ? numericId(b.order_id) : "";
+
+  if (consent === null) {
+    // No affirmative evidence: never treated as permission. Nothing stored, nothing sent.
+    log("Browser event skipped: consent unknown", { type });
+    return json({ ok: true, skipped: "consent_unknown" }, 200, cors.headers);
   }
 
-  const clientId = str(b.client_id, 128);
+  if (consent === 0) {
+    // Denial or withdrawal: record the decision (client_id + time only), erase identifying data, send nothing.
+    // Order/checkout links are kept so a later paid-order webhook is skipped instead of waiting.
+    if (env.DB && clientId) {
+      try {
+        await recordDenial(env, clientId, consentAt);
+        if (checkoutToken) await link(env, "checkout:" + checkoutToken, clientId);
+        if (orderId) await link(env, "order:" + orderId, clientId);
+      } catch (e) { log("Consent store error", { type, error: String(e).slice(0, 200) }); }
+    }
+    log("Browser event skipped: consent denied", { type, recorded: !!(env.DB && clientId) });
+    return json({ ok: true, skipped: "consent_denied" }, 200, cors.headers);
+  }
+
   const sourceUrl = cleanSourceUrl(str(b.event_source_url, 2000));
   let clickId = str(b.click_id, 512) || epikFromUrl(str(b.event_source_url, 2000));
   const ip = request.headers.get("CF-Connecting-IP") || "";
   const ua = str(request.headers.get("User-Agent"), 512);
   const referred = isPinterestReferral(str(b.event_source_url, 2000), str(b.referrer, 500), clickId);
-  const checkoutToken = str(b.checkout_token, 128);
-  const orderId = b.order_id ? numericId(b.order_id) : "";
 
   if (env.DB && clientId) {
+    let effective = null;
     try {
-      await upsertContext(env, { clientId, clickId, referred, ip, ua, sourceUrl, consent });
+      effective = await recordGrant(env, { clientId, clickId, referred, ip, ua, sourceUrl, consentAt });
       if (checkoutToken) await link(env, "checkout:" + checkoutToken, clientId);
       if (orderId) await link(env, "order:" + orderId, clientId);
     } catch (e) {
-      log("Context store error", { type, error: String(e).slice(0, 200) }); // never blocks the Pinterest send
+      log("Context store error", { type, error: String(e).slice(0, 200) });
+    }
+    // A newer stored decision (e.g. a withdrawal that arrived first) overrides this older "permitted" event.
+    if (effective && effective.marketing_consent !== 1) {
+      log("Browser event skipped: superseded by newer consent decision", { type });
+      return json({ ok: true, skipped: "consent_superseded" }, 200, cors.headers);
     }
   }
 
@@ -351,7 +451,7 @@ async function handleBrowser(request, env, ctx) {
   const r = await sendPinterest(env, event, test);
   logPinterest(type, event, test, r);
   if (!r.ok && r.retryable && env.DB) {
-    ctx.waitUntil(queueBrowserRetry(env, event, test, r));
+    ctx.waitUntil(queueBrowserRetry(env, event, test, r, clientId));
   }
   return json({ ok: r.ok, event_name: eventName, queued: !r.ok && r.retryable }, r.ok ? 200 : 202, cors.headers);
 }
@@ -424,12 +524,13 @@ async function buildBrowserEvent(b, type, eventName, eventId, c) {
   };
 }
 
-async function queueBrowserRetry(env, event, test, r) {
+async function queueBrowserRetry(env, event, test, r, clientId) {
   try {
     await env.DB.prepare(
-      `INSERT INTO conversions (event_id, event_name, source, status, attempts, next_attempt_at, payload, last_status, last_error, is_test, created_at, updated_at)
-       VALUES (?1, ?2, 'browser', 'retry', 1, ?3, ?4, ?5, ?6, ?7, ?8, ?8) ON CONFLICT(event_id) DO NOTHING`
-    ).bind(event.event_id, event.event_name, now() + BACKOFF_S[0], JSON.stringify(event), r.status, str(r.error, 300), test ? 1 : 0, now()).run();
+      `INSERT INTO conversions (event_id, event_name, source, status, attempts, next_attempt_at, payload, last_status, last_error, is_test, client_id, created_at, updated_at)
+       VALUES (?1, ?2, 'browser', 'retry', 1, ?3, ?4, ?5, ?6, ?7, NULLIF(?8,''), ?9, ?9) ON CONFLICT(event_id) DO NOTHING`
+    ).bind(event.event_id, event.event_name, now() + BACKOFF_S[0], JSON.stringify(event), r.status, str(r.error, 300), test ? 1 : 0,
+           clientId || "", now()).run();
   } catch (e) { log("Retry queue error", { error: String(e).slice(0, 200) }); }
 }
 
@@ -481,10 +582,11 @@ async function handleWebhook(request, env, ctx) {
   // Shopify test orders (bogus gateway, test mode) go to Pinterest Test Events only, never production.
   const test = isTest || order.test === true;
   const eventId = (test ? "test-" : "") + "shopify-order-" + orderId;
-  // Order-level exactly-once claim; concurrent deliveries race on the primary key.
+  // Order-level exactly-once claim; concurrent deliveries race on the primary key. The winner holds the row
+  // as 'processing'; cron only reclaims it if it is left untouched for STALE_CLAIM_S (interrupted invocation).
   const claim = await env.DB.prepare(
     `INSERT INTO conversions (event_id, event_name, source, status, attempts, next_attempt_at, order_json, is_test, created_at, updated_at)
-     VALUES (?1, 'checkout', 'webhook', 'pending', 0, ?2, ?3, ?4, ?2, ?2) ON CONFLICT(event_id) DO NOTHING`
+     VALUES (?1, 'checkout', 'webhook', 'processing', 0, ?2, ?3, ?4, ?2, ?2) ON CONFLICT(event_id) DO NOTHING`
   ).bind(eventId, now(), JSON.stringify(order), test ? 1 : 0).run();
   if (!claim.meta.changes) {
     log("Webhook duplicate order ignored", { order_id: orderId, event_id: eventId });
@@ -493,35 +595,45 @@ async function handleWebhook(request, env, ctx) {
   log("Shopify order paid received", { order_id: orderId, test, checkout_token: order.checkout_token ? "present" : "missing",
     financial_status: str(order.financial_status), gateway: str((order.payment_gateway_names || []).join(","), 80) });
 
-  ctx.waitUntil(processPurchase(env, eventId, order, test, { allowDefer: true, inlineWait: true }));
+  ctx.waitUntil(processPurchase(env, eventId, order, test, { inlineWait: true }));
   return json({ ok: true, received: true });
 }
 
+/* Caller must hold the row (status 'processing'). Consent is evaluated here on every pass — first delivery,
+   deferral re-checks and retries after Pinterest errors alike — and once more immediately before the request. */
 async function processPurchase(env, eventId, order, test, opts) {
   try {
-    const orderId = numericId(order.id);
-    let context = await findContext(env, orderId, str(order.checkout_token));
-    if (!context && opts.inlineWait) {
-      for (const ms of CONTEXT_WAIT_MS) {
+    let decision = await purchaseConsent(env, order);
+    if (decision.state === "unknown" && opts.inlineWait) {
+      for (const ms of CONTEXT_WAIT_MS) {                      // out-of-order checkout_completed
         await new Promise(r => setTimeout(r, ms));
-        context = await findContext(env, orderId, str(order.checkout_token));
-        if (context) break;
+        decision = await purchaseConsent(env, order);
+        if (decision.state !== "unknown") break;
       }
     }
-    if (!context && opts.allowDefer) {
-      await env.DB.prepare(`UPDATE conversions SET status='deferred', next_attempt_at=?2, updated_at=?3 WHERE event_id=?1`)
-        .bind(eventId, now() + DEFER_S, now()).run();
-      log("Purchase deferred: no browser context yet", { event_id: eventId });
-      return;
-    }
-    if (context && context.marketing_consent === 0) {
+    if (decision.state === "denied") {
       await finalize(env, eventId, "skipped", null, "consent_denied", false);
       log("Purchase skipped: marketing consent denied", { event_id: eventId });
       return;
     }
-    const event = await buildPurchaseEvent(order, context, eventId);
+    if (decision.state === "unknown") {
+      await deferOrSkip(env, eventId, decision.reason);
+      return;
+    }
+    const event = await buildPurchaseEvent(order, decision.context, eventId);
+    // Final gate: re-read consent right before the outbound request (a withdrawal may have just arrived).
+    const last = await purchaseConsent(env, order);
+    if (last.state !== "permitted") {
+      if (last.state === "denied") {
+        await finalize(env, eventId, "skipped", null, "consent_denied", false);
+        log("Purchase skipped: marketing consent denied", { event_id: eventId });
+      } else {
+        await deferOrSkip(env, eventId, last.reason);
+      }
+      return;
+    }
     log("Purchase enrichment", {
-      event_id: eventId, context: context ? context.matched_by : "none",
+      event_id: eventId, context: decision.context.matched_by, consent: "permitted",
       click_id: event.user_data.click_id ? "present" : "missing",
       ip: event.user_data.client_ip_address ? "present" : "missing",
       ua: event.user_data.client_user_agent ? "present" : "missing"
@@ -533,6 +645,22 @@ async function processPurchase(env, eventId, order, test, opts) {
     log("Purchase processing error", { event_id: eventId, error: String(e).slice(0, 300) });
     await scheduleRetry(env, eventId, 0, "exception:" + String(e).slice(0, 200)).catch(() => {});
   }
+}
+
+/* Unknown consent: wait for evidence on a bounded schedule, then skip. Never sends without evidence. */
+async function deferOrSkip(env, eventId, reason) {
+  const row = await env.DB.prepare(`SELECT deferrals FROM conversions WHERE event_id=?1`).bind(eventId).first();
+  const n = row ? (row.deferrals || 0) : 0;
+  if (n >= MAX_DEFERRALS) {
+    await finalize(env, eventId, "skipped", null, "consent_unverified:" + (reason || "unknown"), false);
+    log("Purchase skipped: consent not verified", { event_id: eventId, reason, deferrals: n });
+    return;
+  }
+  const delay = DEFER_SCHEDULE_S[n];
+  await env.DB.prepare(
+    `UPDATE conversions SET status='deferred', deferrals=?2, next_attempt_at=?3, last_error=?4, updated_at=?5 WHERE event_id=?1`
+  ).bind(eventId, n + 1, now() + delay, "awaiting_consent:" + (reason || "unknown"), now()).run();
+  log("Purchase deferred: awaiting consent evidence", { event_id: eventId, reason, deferral: n + 1, in_s: delay });
 }
 
 async function buildPurchaseEvent(order, context, eventId) {
@@ -620,22 +748,47 @@ async function scheduleRetry(env, eventId, httpStatus, error) {
 
 /* ------------------------------------------------------------------ cron */
 
+/* Browser-event retry: resend only if the browser's stored decision is still "permitted" right now. */
+async function retryBrowserEvent(env, row) {
+  const ctxRow = row.client_id
+    ? await env.DB.prepare(`SELECT marketing_consent, consent_at FROM contexts WHERE client_id = ?1`).bind(row.client_id).first()
+    : null;
+  const state = consentOf(ctxRow);
+  if (state !== "permitted") {
+    await finalize(env, row.event_id, "skipped", null, state === "denied" ? "consent_denied" : "consent_unverified", false);
+    log("Browser retry skipped: consent " + state, { event_id: row.event_id });
+    return;
+  }
+  const event = JSON.parse(row.payload);
+  const r = await sendPinterest(env, event, !!row.is_test);
+  logPinterest("retry:" + event.event_name, event, !!row.is_test, r);
+  await afterSend(env, row.event_id, r, !!event.user_data.click_id);
+}
+
 async function runScheduled(env) {
+  const t0 = now();
+  // Due work: scheduled retries/deferrals, plus claims left untouched by an interrupted invocation
+  // ('pending' is the v2.0.1 claim state, kept so rows created before this deployment are picked up).
   const due = await env.DB.prepare(
-    `SELECT * FROM conversions WHERE status IN ('retry','deferred','pending') AND next_attempt_at <= ?1 ORDER BY next_attempt_at LIMIT 25`
-  ).bind(now() - 0).all();
+    `SELECT * FROM conversions
+      WHERE (status IN ('retry','deferred') AND next_attempt_at <= ?1)
+         OR (status IN ('processing','pending') AND updated_at <= ?2)
+      ORDER BY next_attempt_at LIMIT 25`
+  ).bind(t0, t0 - STALE_CLAIM_S).all();
   let processed = 0;
   for (const row of due.results || []) {
-    // 'pending' rows older than 2 minutes were interrupted mid-flight
-    if (row.status === "pending" && now() - row.updated_at < 120) continue;
+    // Claim before work so overlapping cron runs (or a late inline pass) cannot process the same row twice.
+    const claim = await env.DB.prepare(
+      `UPDATE conversions SET status='processing', updated_at=?3 WHERE event_id=?1 AND status=?2 AND updated_at=?4`
+    ).bind(row.event_id, row.status, now(), row.updated_at).run();
+    if (!claim.meta.changes) continue;
     processed++;
     if (row.source === "webhook" && row.order_json) {
-      await processPurchase(env, row.event_id, JSON.parse(row.order_json), !!row.is_test, { allowDefer: false, inlineWait: false });
+      await processPurchase(env, row.event_id, JSON.parse(row.order_json), !!row.is_test, { inlineWait: false });
     } else if (row.source === "browser" && row.payload) {
-      const event = JSON.parse(row.payload);
-      const r = await sendPinterest(env, event, !!row.is_test);
-      logPinterest("retry:" + event.event_name, event, !!row.is_test, r);
-      await afterSend(env, row.event_id, r, !!event.user_data.click_id);
+      await retryBrowserEvent(env, row);
+    } else {
+      await finalize(env, row.event_id, "failed", null, "nothing_to_send", false);
     }
   }
   const t = now();
@@ -660,9 +813,13 @@ async function handleStats(request, env) {
     contexts: await q(`SELECT COUNT(*) total, SUM(pinterest_referred) pinterest_referred,
                         SUM(CASE WHEN pinterest_referred=1 AND click_id IS NOT NULL THEN 1 ELSE 0 END) referred_with_click,
                         SUM(CASE WHEN click_id IS NOT NULL THEN 1 ELSE 0 END) with_click,
-                        SUM(CASE WHEN marketing_consent=0 THEN 1 ELSE 0 END) consent_denied FROM contexts`),
-    conversions: (await env.DB.prepare(`SELECT source, event_name, status, is_test, COUNT(*) n, SUM(click_id) with_click
-                                        FROM conversions GROUP BY 1,2,3,4`).all()).results
+                        SUM(CASE WHEN marketing_consent=1 THEN 1 ELSE 0 END) consent_permitted,
+                        SUM(CASE WHEN marketing_consent=0 THEN 1 ELSE 0 END) consent_denied,
+                        SUM(CASE WHEN marketing_consent IS NULL THEN 1 ELSE 0 END) consent_unknown FROM contexts`),
+    conversions: (await env.DB.prepare(`SELECT source, event_name, status, is_test,
+                                               CASE WHEN status IN ('skipped','deferred') THEN substr(last_error,1,40) END reason,
+                                               COUNT(*) n, SUM(click_id) with_click
+                                        FROM conversions GROUP BY 1,2,3,4,5`).all()).results
   });
 }
 

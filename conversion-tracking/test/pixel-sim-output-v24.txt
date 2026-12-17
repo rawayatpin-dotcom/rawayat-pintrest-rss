@@ -1,0 +1,9 @@
+PASS P1 permitted: events sent with explicit marketing:true
+PASS P2 consent signal missing: nothing sent
+PASS P3 denied at load: nothing identifying sent
+PASS P4 withdrawal: one consent_update with only client_id/time/consent
+PASS P5 after withdrawal: no add_to_cart sent
+PASS P6 after withdrawal: checkout_completed carries only ids + denial (no URL, click ID, customer data)
+PASS P7 data-sale opt-out treated as withdrawal
+PASS P8 data-sale opted out at load: nothing sent
+8/8 passed — rawayat-pinterest-pixel-v24.js
