@@ -5,6 +5,12 @@ name: Update Shopify RSS Feed and Catalog
 # No scheduled or push-triggered feed updates. Manual owner dispatch only.
 on:
   workflow_dispatch:
+    inputs:
+      refresh_rss:
+        description: 'Also refresh RSS (may trigger RSS-based Pin publishing)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,6 +31,7 @@ jobs:
       - name: Generate and validate RSS and catalog feeds
         env:
           SHOPIFY_STORE: https://rawayatluxe.com
+          REFRESH_RSS: ${{ inputs.refresh_rss }}
         run: |
           python3 - <<'PY'
           import html
@@ -457,10 +464,14 @@ jobs:
               if item.find("{" + GOOGLE_NS + "}additional_image_link") is not None:
                   raise RuntimeError("Catalog validation failed: additional images are not allowed in this single-image setup.")
 
-          # Stage both complete files and replace existing versions only after validation.
+          # Default to a catalog-only refresh. RSS is updated only when explicitly requested.
+          refresh_rss = os.environ.get("REFRESH_RSS", "false").lower() == "true"
+          output_files = [("catalog.xml", catalog_bytes)]
+          if refresh_rss:
+              output_files.append(("rss.xml", rss_bytes))
           staged = []
           try:
-              for filename, content in (("rss.xml", rss_bytes), ("catalog.xml", catalog_bytes)):
+              for filename, content in output_files:
                   fd, temp_path = tempfile.mkstemp(prefix=filename + ".", suffix=".tmp", dir=".")
                   with os.fdopen(fd, "wb") as output:
                       output.write(content)
@@ -472,7 +483,10 @@ jobs:
                   if os.path.exists(temp_path):
                       os.remove(temp_path)
 
-          print(f"SUCCESS: rss.xml contains {rss_count} products; each has exactly one primary image.")
+          if refresh_rss:
+              print(f"SUCCESS: rss.xml contains {rss_count} products; each has exactly one primary image.")
+          else:
+              print("RSS feed preserved without changes (catalog-only refresh).")
           print(f"SUCCESS: catalog.xml contains {catalog_count} products and all required Pinterest catalog fields.")
           print(f"Skipped RSS products without ID/title/handle/primary image: {skipped_rss}.")
           print(f"Skipped catalog products without valid positive prices: {skipped_catalog}.")
@@ -480,13 +494,22 @@ jobs:
           PY
 
       - name: Commit updated feeds
+        env:
+          REFRESH_RSS: ${{ inputs.refresh_rss }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add rss.xml catalog.xml
+          git add catalog.xml
+          if [ "$REFRESH_RSS" = "true" ]; then
+            git add rss.xml
+          fi
           if git diff --cached --quiet; then
             echo "Feed files are already up to date."
           else
-            git commit -m "Update Pinterest RSS and catalog feeds"
+            if [ "$REFRESH_RSS" = "true" ]; then
+              git commit -m "Update Pinterest RSS and catalog feeds"
+            else
+              git commit -m "Refresh Pinterest catalog only"
+            fi
             git push
           fi
