@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <title>The King Who Fell Off His Horse</title>
+    <script src="lib/gsap.min.js"></script>
+    <style>
+      @font-face { font-family: "HanSans"; src: url("assets/fonts/BlackHanSans-latin.woff2") format("woff2"); }
+      @font-face { font-family: "Brush"; src: url("assets/fonts/ma-shan-zheng-chinese-simplified-400-normal-2.woff2") format("woff2"); unicode-range: U+4E4B, U+77E5; }
+      @font-face { font-family: "Brush"; src: url("assets/fonts/ma-shan-zheng-chinese-simplified-400-normal-3.woff2") format("woff2"); unicode-range: U+5B98; }
+      @font-face { font-family: "Brush"; src: url("assets/fonts/ma-shan-zheng-chinese-simplified-400-normal-5.woff2") format("woff2"); unicode-range: U+53F2; }
+      @font-face { font-family: "Brush"; src: url("assets/fonts/ma-shan-zheng-chinese-simplified-400-normal-7.woff2") format("woff2"); unicode-range: U+4EE4; }
+      @font-face { font-family: "Brush"; src: url("assets/fonts/ma-shan-zheng-chinese-simplified-400-normal-9.woff2") format("woff2"); unicode-range: U+52FF; }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1080px; height: 1920px; overflow: hidden; background: #e2452c; }
+      #root { position: absolute; inset: 0; overflow: hidden; }
+      #stage { position: absolute; inset: 0; width: 1080px; height: 1920px; }
+      #caps { position: absolute; inset: 0; z-index: 5; }
+      .cap { position: absolute; left: 124px; width: 652px; bottom: 676px; text-align: center; text-wrap: balance; font-family: "HanSans"; font-size: 72px; line-height: 80px; color: #fffdf6; opacity: 0; -webkit-text-stroke: 17px #1b1722; paint-order: stroke fill; }
+      .cap .k { color: #ffc93c; }
+      .cap.king { color: #9fd8ff; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="42.62" data-width="1080" data-height="1920" data-fps="30">
+      <canvas id="stage" data-layout-allow-overflow width="1080" height="1920"></canvas>
+      <div id="caps" data-layout-allow-overlap data-track-kind="captions"></div>
+      <!-- AUDIO -->
+    </div>
+    <script src="lib/timing.js"></script>
+    <script src="lib/ink.js"></script>
+    <script src="lib/cast.js"></script>
+    <script src="lib/film.js"></script>
+    <script>
+      const ctx = document.getElementById("stage").getContext("2d");
+      const grain = document.createElement("canvas"); grain.width = 1160; grain.height = 2000;
+      { const g = grain.getContext("2d"), im = g.createImageData(1160, 2000); let s = 7; for (let i = 0; i < im.data.length; i += 4) { s = (s * 16807) % 2147483647; const v = 214 + (s % 42); im.data[i] = v; im.data[i + 1] = v; im.data[i + 2] = v - 6; im.data[i + 3] = 255; } g.putImageData(im, 0, 0); }
+      const tl = gsap.timeline({ paused: true });
+      const caps = document.getElementById("caps");
+      TIMING.lines.forEach((l) => { // captions: 2 to 4 words at a time, timed inside the spoken line
+        const w = l.text.split(/\s+/), len = w.map((x) => x.length + 1.5), all = len.reduce((a, b) => a + b, 0), weak = /^(the|a|and|then|to|of|has|is|isn't)$/i; let at = l.start;
+        for (let i = 0; i < w.length; ) {
+          let n = 1; while (i + n < w.length && n < 4 && !/[.,?!]$/.test(w[i + n - 1])) n++;
+          if (i + n < w.length && weak.test(w[i + n - 1]) && n > 2) n--; if (w.length - i - n === 1 && !/[.,?!]$/.test(w[i + n - 1])) n += n < 4 ? 1 : -1;
+          if (l.words) at = l.start + l.words[i];
+          const part = w.slice(i, i + n), d = l.words && i + n < w.length ? l.words[i + n] - l.words[i] : (len.slice(i, i + n).reduce((a, b) => a + b, 0) / all) * (l.end - l.start), e = document.createElement("div"); i += n; const last = i >= w.length;
+          if (part.join(" ") === "Korea, 1404.".slice(0, part.join(" ").length) || part.join(" ") === "1404.") { at += d; continue; } // the title already says it
+          e.className = "cap" + (l.king ? " king" : ""); part.forEach((x, k) => { if (k) e.append(" "); const s = document.createElement("span"); s.textContent = x; if (l.key.includes(x)) s.className = "k"; e.appendChild(s); }); e.dataset.trackKind = "captions"; caps.appendChild(e);
+          const off = last ? l.end + 0.14 : at + d; tl.set(e, { opacity: 1 }, Math.max(0.1, at)); tl.fromTo(e, { scale: 0.86 }, { scale: 1, duration: 0.12, ease: "back.out(2.5)" }, Math.max(0.1, at)); tl.set(e, { opacity: 0 }, Math.min(off, TIMING.duration - 0.02)); at += d;
+        }
+      });
+      tl.to({}, { duration: 0.01 }, TIMING.duration - 0.01);
+      const draw = (t) => Film.paint(ctx, t, grain);
+      window.__draw = (t) => { tl.seek(t); draw(t); };
+      window.addEventListener("hf-seek", (e) => draw(e.detail.time));
+      window.__hf = window.__hf || {}; window.__hf.buildReady = window.__hf.buildReady || {};
+      window.__hf.buildReady["fonts"] = Promise.all([document.fonts.load("100px HanSans", "A1"), document.fonts.load("100px Brush", "勿令史官知之")]).then(() => draw(0));
+      window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl; draw(0);
+    </script>
+  </body>
+</html>

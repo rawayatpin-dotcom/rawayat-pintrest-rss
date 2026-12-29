@@ -1,0 +1,21 @@
+{ "title": "The King Who Fell Off His Horse",
+  "profile": "Narrator", "engine": "chatterbox_turbo", "language": "en",
+  "lines": [
+    {"id": "l01", "text": "This king fell off his horse... then ordered a cover-up.", "pause_after": 0.25, "key": ["cover-up."]},
+    {"id": "l02", "text": "Korea, fourteen oh four. King Tay-jong is out hunting deer.", "pause_after": 0.2, "key": ["Taejong"], "caption": "Korea, 1404. King Taejong is out hunting deer."},
+    {"id": "l03", "text": "But every king here has one problem. The court historian.", "pause_after": 0.25, "key": ["historian."]},
+    {"id": "l04", "text": "He writes down everything.", "pause_after": 0.3, "key": ["everything."]},
+    {"id": "l05", "text": "And the king isn't supposed to read it.", "pause_after": 0.35, "key": ["read"]},
+    {"id": "l06", "text": "So when the horse goes down, and the king goes flying...", "pause_after": 1.15, "key": ["flying..."]},
+    {"id": "l07", "text": "He's fine.", "pause_after": 0.4, "key": ["fine."]},
+    {"id": "l08", "text": "He looks left.", "pause_after": 0.35, "key": ["left."]},
+    {"id": "l09", "text": "He looks right.", "pause_after": 0.35, "key": ["right."]},
+    {"id": "l10", "text": "And gives one order.", "pause_after": 0.45, "key": ["one"]},
+    {"id": "l11", "speaker": "King", "text": "Don't let the historian know.", "pause_after": 0.9, "key": ["historian"], "profile": "King"},
+    {"id": "l12", "text": "So... how do we know?", "pause_after": 0.55, "key": ["we"]},
+    {"id": "l13", "text": "Because the historian wrote it down.", "pause_after": 0.35, "key": ["wrote", "it", "down."]},
+    {"id": "l14", "text": "The fall.", "pause_after": 0.3, "key": ["fall."]},
+    {"id": "l15", "text": "And the order to hide it.", "pause_after": 0.5, "key": ["hide", "it."]},
+    {"id": "l16", "text": "Nobody knows how he found out.", "pause_after": 0.7, "key": ["Nobody"]},
+    {"id": "l17", "text": "And that is how, six hundred years later, the whole world knows...", "pause_after": 0.12, "key": ["whole", "world"]}
+  ] }

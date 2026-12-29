@@ -1,0 +1,107 @@
+{
+ "duration": 42.62,
+ "lines": [
+  {
+   "id": "l01",
+   "start": 0.0,
+   "end": 3.283,
+   "pause_after": 0.25
+  },
+  {
+   "id": "l02",
+   "start": 3.573,
+   "end": 7.459,
+   "pause_after": 0.2
+  },
+  {
+   "id": "l03",
+   "start": 7.699,
+   "end": 11.176,
+   "pause_after": 0.25
+  },
+  {
+   "id": "l04",
+   "start": 11.466,
+   "end": 13.309,
+   "pause_after": 0.3
+  },
+  {
+   "id": "l05",
+   "start": 13.649,
+   "end": 15.786,
+   "pause_after": 0.35
+  },
+  {
+   "id": "l06",
+   "start": 16.176,
+   "end": 19.23,
+   "pause_after": 1.15
+  },
+  {
+   "id": "l07",
+   "start": 20.42,
+   "end": 21.138,
+   "pause_after": 0.4
+  },
+  {
+   "id": "l08",
+   "start": 21.578,
+   "end": 22.435,
+   "pause_after": 0.35
+  },
+  {
+   "id": "l09",
+   "start": 22.825,
+   "end": 23.597,
+   "pause_after": 0.35
+  },
+  {
+   "id": "l10",
+   "start": 23.987,
+   "end": 25.233,
+   "pause_after": 0.45
+  },
+  {
+   "id": "l11",
+   "start": 25.723,
+   "end": 27.535,
+   "pause_after": 0.9
+  },
+  {
+   "id": "l12",
+   "start": 28.475,
+   "end": 30.307,
+   "pause_after": 0.55
+  },
+  {
+   "id": "l13",
+   "start": 30.897,
+   "end": 32.911,
+   "pause_after": 0.35
+  },
+  {
+   "id": "l14",
+   "start": 33.301,
+   "end": 33.854,
+   "pause_after": 0.3
+  },
+  {
+   "id": "l15",
+   "start": 34.194,
+   "end": 35.573,
+   "pause_after": 0.5
+  },
+  {
+   "id": "l16",
+   "start": 36.113,
+   "end": 37.978,
+   "pause_after": 0.7
+  },
+  {
+   "id": "l17",
+   "start": 38.718,
+   "end": 42.46,
+   "pause_after": 0.12
+  }
+ ]
+}

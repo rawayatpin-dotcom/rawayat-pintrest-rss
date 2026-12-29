@@ -1,0 +1,12 @@
+# Made by the scripts, or downloaded by them
+film/sfx/
+film/*.wav
+film/.hyperframes/
+picture*.mp4
+final*.mp4
+contact-sheet.jpg
+my-voice/
+hear.wav
+cbt/
+whisper/
+__pycache__/
